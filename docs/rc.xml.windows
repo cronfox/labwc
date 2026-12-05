@@ -1,0 +1,57 @@
+<!--
+  Optional Windows-style shortcuts. Try with labwc -c docs/rc.xml.windows,
+  or append the keybinds to an existing <keyboard> after <default />.
+  Do not add a second <default />. Later bindings override earlier ones.
+-->
+
+<labwc_config>
+  <keyboard>
+    <default />
+
+    <!--
+      If fuzzel is unavailable or you prefer the built-in menu, replace both
+      Super Execute actions with <action name="ShowMenu" menu="root-menu" />.
+    -->
+    <keybind key="Super_L" onRelease="yes">
+      <action name="Execute" command="fuzzel" />
+    </keybind>
+    <keybind key="Super_R" onRelease="yes">
+      <action name="Execute" command="fuzzel" />
+    </keybind>
+
+    <keybind key="W-Tab">
+      <action name="NextWindow" />
+    </keybind>
+    <keybind key="W-S-Tab">
+      <action name="PreviousWindow" />
+    </keybind>
+    <keybind key="W-Left">
+      <action name="SnapToEdge" direction="left" combine="no" />
+    </keybind>
+    <keybind key="W-Right">
+      <action name="SnapToEdge" direction="right" combine="no" />
+    </keybind>
+    <keybind key="W-Up">
+      <action name="Maximize" />
+    </keybind>
+    <keybind key="W-Down">
+      <action name="If">
+        <query maximized="both" />
+        <query maximized="horizontal" />
+        <query maximized="vertical" />
+        <query tiled="any" />
+        <then><action name="UnSnap" /></then>
+        <else><action name="Iconify" /></else>
+      </action>
+    </keybind>
+
+    <keybind key="W-e">
+      <action name="Execute" command="sh -c 'exec xdg-open &quot;$HOME&quot;'" />
+    </keybind>
+    <keybind key="W-r">
+      <action name="Execute">
+        <command>sh -c 'cmd=$(fuzzel --dmenu --prompt="Run: " &lt;/dev/null) &amp;&amp; [ -n "$cmd" ] &amp;&amp; exec sh -c "$cmd"'</command>
+      </action>
+    </keybind>
+  </keyboard>
+</labwc_config>

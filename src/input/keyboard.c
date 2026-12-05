@@ -28,6 +28,7 @@
 enum lab_key_handled {
 	LAB_KEY_HANDLED_FALSE = 0,
 	LAB_KEY_HANDLED_TRUE = 1,
+	LAB_KEY_HANDLED_TRUE_NO_REPEAT,
 	LAB_KEY_HANDLED_TRUE_AND_VT_CHANGED,
 };
 
@@ -46,13 +47,17 @@ struct keyinfo {
 
 static bool should_cancel_cycling_on_next_key_release;
 
-static struct keybind *cur_keybind;
+static struct keybind_release {
+	struct keybind *binding;
+	struct keyboard *keyboard;
+	uint32_t keycode;
+	bool modifier_only;
+} pending_keybind;
 
-/* Called on --reconfigure to prevent segfault when handling release keybinds */
 void
 keyboard_reset_current_keybind(void)
 {
-	cur_keybind = NULL;
+	pending_keybind = (struct keybind_release){0};
 }
 
 static void
@@ -503,9 +508,26 @@ handle_cycle_view_key(struct keyinfo *keyinfo)
 	return false;
 }
 
+static bool
+is_only_pressed_key(struct keyboard *keyboard)
+{
+	/* wlroots adds the current key to keycodes before emitting the event. */
+	struct input *input;
+	wl_list_for_each(input, &keyboard->base.seat->inputs, link) {
+		if (input->wlr_input_device->type != WLR_INPUT_DEVICE_KEYBOARD) {
+			continue;
+		}
+		struct keyboard *kb = wl_container_of(input, kb, base);
+		if (kb->wlr_keyboard->num_keycodes != (kb == keyboard ? 1 : 0)) {
+			return false;
+		}
+	}
+	return true;
+}
+
 static enum lab_key_handled
 handle_compositor_keybindings(struct keyboard *keyboard,
-		struct wlr_keyboard_key_event *event)
+		struct wlr_keyboard_key_event *event, bool is_repeat)
 {
 	struct wlr_keyboard *wlr_keyboard = keyboard->wlr_keyboard;
 	struct keyinfo keyinfo = get_keyinfo(wlr_keyboard, event->keycode);
@@ -515,17 +537,22 @@ handle_compositor_keybindings(struct keyboard *keyboard,
 		event->state == WL_KEYBOARD_KEY_STATE_PRESSED);
 
 	if (event->state == WL_KEYBOARD_KEY_STATE_RELEASED) {
-		if (cur_keybind && cur_keybind->on_release) {
-			key_state_bound_key_remove(event->keycode);
-			if (locked && !cur_keybind->allow_when_locked) {
-				cur_keybind = NULL;
-				return LAB_KEY_HANDLED_TRUE;
-			}
-			actions_run(NULL, &cur_keybind->actions, NULL);
-			return LAB_KEY_HANDLED_TRUE;
-		} else {
-			return handle_key_release(event->keycode);
+		struct keybind *binding = NULL;
+		bool modifier_only = false;
+		if (pending_keybind.keyboard == keyboard
+				&& pending_keybind.keycode == event->keycode) {
+			binding = pending_keybind.binding;
+			modifier_only = pending_keybind.modifier_only;
+			keyboard_reset_current_keybind();
 		}
+		enum lab_key_handled handled = handle_key_release(event->keycode);
+		if (handled && binding && (!locked || binding->allow_when_locked)
+				&& (!modifier_only || server.input_mode == LAB_INPUT_STATE_PASSTHROUGH)
+				&& (binding->override_inhibition
+					|| !view_inhibits_actions(server.active_view, &binding->actions))) {
+			actions_run(NULL, &binding->actions, NULL);
+		}
+		return handled;
 	}
 
 	/* Catch C-A-F1 to C-A-F12 to change tty */
@@ -555,21 +582,35 @@ handle_compositor_keybindings(struct keyboard *keyboard,
 	/*
 	 * Handle compositor keybinds
 	 */
-	cur_keybind = match_keybinding(&keyinfo, keyboard->is_virtual);
-	if (cur_keybind && (!locked || cur_keybind->allow_when_locked)) {
-		/*
-		 * Update key-state before action_run() because the action
-		 * might lead to seat_focus() in which case we pass the
-		 * 'pressed-sent' keys to the new surface.
-		 */
-		key_state_store_pressed_key_as_bound(event->keycode);
-		if (!cur_keybind->on_release) {
-			actions_run(NULL, &cur_keybind->actions, NULL);
-		}
-		return LAB_KEY_HANDLED_TRUE;
+	struct keybind *binding = match_keybinding(&keyinfo, keyboard->is_virtual);
+	if (!binding || (locked && !binding->allow_when_locked)) {
+		return LAB_KEY_HANDLED_FALSE;
 	}
 
-	return LAB_KEY_HANDLED_FALSE;
+	if (binding->on_release) {
+		bool modifier_only = keyinfo.is_modifier && !binding->modifiers;
+		if (is_repeat || (modifier_only
+				&& (server.input_mode != LAB_INPUT_STATE_PASSTHROUGH
+					|| !is_only_pressed_key(keyboard)))) {
+			return LAB_KEY_HANDLED_FALSE;
+		}
+		key_state_store_pressed_key_as_bound(event->keycode);
+		pending_keybind = (struct keybind_release){
+			.binding = binding,
+			.keyboard = keyboard,
+			.keycode = event->keycode,
+			.modifier_only = modifier_only,
+		};
+		return LAB_KEY_HANDLED_TRUE_NO_REPEAT;
+	}
+
+	/*
+	 * Update key-state before actions_run() because the action might lead
+	 * to seat_focus(), which passes the 'pressed-sent' keys to the new surface.
+	 */
+	key_state_store_pressed_key_as_bound(event->keycode);
+	actions_run(NULL, &binding->actions, NULL);
+	return LAB_KEY_HANDLED_TRUE;
 }
 
 static int
@@ -585,7 +626,7 @@ handle_keybind_repeat(void *data)
 		.state = WL_KEYBOARD_KEY_STATE_PRESSED
 	};
 
-	handle_compositor_keybindings(keyboard, &event);
+	handle_compositor_keybindings(keyboard, &event, /* is_repeat */ true);
 	int next_repeat_ms = 1000 / keyboard->keybind_repeat_rate;
 	wl_event_source_timer_update(keyboard->keybind_repeat,
 		next_repeat_ms);
@@ -648,22 +689,21 @@ handle_key(struct wl_listener *listener, void *data)
 
 	/* any new press/release cancels current keybind repeat */
 	keyboard_cancel_keybind_repeat(keyboard);
+	if (event->state == WL_KEYBOARD_KEY_STATE_PRESSED) {
+		keyboard_reset_current_keybind();
+	}
 
 	enum lab_key_handled handled =
-		handle_compositor_keybindings(keyboard, event);
+		handle_compositor_keybindings(keyboard, event, /* is_repeat */ false);
 
 	if (handled == LAB_KEY_HANDLED_TRUE_AND_VT_CHANGED) {
 		return;
 	}
 
 	if (handled) {
-		/*
-		 * We do not start the repeat-timer on pressed modifiers (like
-		 * Super_L) because it is only for our own internal use with
-		 * keybinds and it messes up modifier-onRelease-keybinds.
-		 */
-		if (!is_modifier(keyboard->wlr_keyboard, event->keycode)
-				&& event->state == WL_KEYBOARD_KEY_STATE_PRESSED) {
+		if (handled == LAB_KEY_HANDLED_TRUE
+				&& event->state == WL_KEYBOARD_KEY_STATE_PRESSED
+				&& !is_modifier(keyboard->wlr_keyboard, event->keycode)) {
 			start_keybind_repeat(keyboard, event);
 		}
 	} else if (!input_method_keyboard_grab_forward_key(keyboard, event)) {

@@ -865,10 +865,11 @@ overrideInhibition="">*
 	Default is no.
 
 	*onRelease* [yes|no]
-	When yes, fires the keybind action when the key or key
-	combination is released, rather than first pressed. This is useful to
-	bind actions to only modifier keys, where the action should fire when
-	the modifier is used without another key. Default is no.
+	When yes, fires the keybind action when its main key is released, rather
+	than first pressed. Pressing another key in between cancels the action,
+	even if that key has no binding. A binding for a modifier key alone can
+	only be triggered if no other key is held when the modifier is pressed.
+	Default is no.
 
 	The example below will trigger the launch of rofi when the super key is
 	pressed & released, without interference from other multi-key

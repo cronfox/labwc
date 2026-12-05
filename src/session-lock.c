@@ -7,6 +7,7 @@
 #include <wlr/types/wlr_session_lock_v1.h>
 #include "common/mem.h"
 #include "common/scene-helpers.h"
+#include "input/keyboard.h"
 #include "labwc.h"
 #include "node.h"
 #include "output.h"
@@ -340,6 +341,7 @@ handle_new_session_lock(struct wl_listener *listener, void *data)
 	manager->lock_destroy.notify = handle_lock_destroy;
 	wl_signal_add(&lock->events.destroy, &manager->lock_destroy);
 
+	keyboard_reset_current_keybind();
 	manager->locked = true;
 	manager->lock = lock;
 	wlr_session_lock_v1_send_locked(lock);

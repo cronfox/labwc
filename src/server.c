@@ -98,6 +98,7 @@ reload_config_and_theme(void)
 	desktop_cancel_pending_auto_raise();
 
 	scaled_buffer_invalidate_sharing();
+	keyboard_reset_current_keybind();
 	rcxml_finish();
 	nag_reset();
 	rcxml_read(rc.config_file);
